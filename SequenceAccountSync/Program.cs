@@ -12,6 +12,7 @@
  * - Intercepts and renames the "Discover More" account to include emojis and specific formatting.
  * - Compares incoming API data against existing SQL Server database records to explicitly log specific field changes (To/From).
  * - Detects changes in the balance (BalanceInCents) and records historical snapshots in the [Balances] table.
+ * - Skips balance history and alerts when the API returns no balance (error state), so a temporary error is not reported as a change.
  * - Sends an email alert via SMTP if any account balances have changed.
  * - Uses an advanced SQL MERGE statement to efficiently insert or update the main [SequenceAccounts] table only when data changes.
  * - Ignores LinkedAccount field in data processing and database operations.
@@ -172,8 +173,14 @@ namespace SequenceAccountSync
 
                                     decimal? lastBalance = GetLastBalanceFromDb(lowerId);
 
+                                    // No balance from the API (e.g. the account's connection reports an error) is not a balance change.
+                                    // The error is still saved to SequenceAccounts, but no history row or alert is written for it.
+                                    if (currentBalance == null)
+                                    {
+                                        Log.Warning("No balance returned for {AccountName} (Error: {Error}). Skipping balance history.", acc.Name, acc.Balance?.Error);
+                                    }
                                     // Check if the balance changed (or is being recorded for the very first time)
-                                    if (currentBalance != lastBalance)
+                                    else if (currentBalance != lastBalance)
                                     {
                                         Log.Information("Balance history triggered for {AccountName}: Old={OldBalance}, New={NewBalance}", acc.Name, lastBalance, currentBalance);
                                         InsertIntoDatabase(acc, currentBalance);
@@ -292,7 +299,8 @@ namespace SequenceAccountSync
             {
                 using var conn = new SqlConnection(ConnectionString);
                 conn.Open();
-                string sql = "SELECT TOP 1 Balance FROM Balances_Testing WHERE SequenceID = @SeqId ORDER BY LastUpdate DESC";
+                // Ignore rows without a balance (error states) so the next real balance is compared to the last known one.
+                string sql = "SELECT TOP 1 Balance FROM Balances_Testing WHERE SequenceID = @SeqId AND Balance IS NOT NULL ORDER BY LastUpdate DESC";
 
                 using var cmd = new SqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@SeqId", sequenceId);
